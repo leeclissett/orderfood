@@ -18,6 +18,8 @@ function extractFile(tarballPath, archivePath) {
   return execFileSync('tar', ['-xOf', tarballPath, archivePath], {
     cwd: packageDir,
     encoding: 'utf8',
+    // The bundles are single files of about 1 MB, the default buffer limit.
+    maxBuffer: 64 * 1024 * 1024,
   });
 }
 
