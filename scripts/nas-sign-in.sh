@@ -81,13 +81,11 @@ cd "$REPO"
 npx -y pnpm@9 install --frozen-lockfile >/dev/null
 npx -y pnpm@9 build >/dev/null
 
-echo "4/5 Sign in: a Chrome window opens. Type the code from Thuisbezorgd's email here."
-printf "Thuisbezorgd email: "
-read -r EMAIL
+echo "4/5 Sign in: a Chrome window opens. Sign in to Thuisbezorgd in that window."
 CREDS="$HOME/.orderfood/thuisbezorgd.json"
 # Start from no file, so a file afterwards is proof of this sign-in.
 if [ -e "$CREDS" ]; then mv "$CREDS" "$CREDS.previous"; fi
-ORDERFOOD_KEY="$KEY" node "$REPO/packages/mcp-server/dist/setup.js" --platform thuisbezorgd --email "$EMAIL"
+ORDERFOOD_KEY="$KEY" node "$REPO/packages/mcp-server/dist/setup.js" --platform thuisbezorgd
 [ -s "$CREDS" ] || { echo "The sign-in did not produce $CREDS."; exit 1; }
 
 echo "5/5 Install on $NAS"

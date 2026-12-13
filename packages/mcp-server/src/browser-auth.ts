@@ -116,43 +116,16 @@ export async function captureAuthorizationCode(
       });
     }
     await cdp.send('Page.bringToFront');
-    await waitForExpression(cdp, 'document.querySelector("input[name=email]") !== null');
-    await cdp.send('Runtime.evaluate', {
-      expression: `(() => {
-        const input = document.querySelector('input[name=email]');
-        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-        setter.call(input, ${JSON.stringify(email)});
-        input.dispatchEvent(new Event('input', { bubbles: true }));
-        input.dispatchEvent(new Event('change', { bubbles: true }));
-      })()`,
-    });
-    await waitForExpression(
-      cdp,
-      'Boolean(document.querySelector("input[name=cf-turnstile-response]")?.value)',
-      120_000,
-    );
-    await cdp.send('Runtime.evaluate', {
-      expression: `(() => {
-        const button = document.querySelector('button[type=submit]');
-        if (!button || button.disabled) throw new Error('Email submit button unavailable');
-        button.click();
-      })()`,
-    });
-    await waitForExpression(cdp, 'location.pathname === "/account/mfa"');
-    console.log(`Verification code sent to ${email}.`);
-    const otp = await requestOtp();
-    await cdp.send('Runtime.evaluate', {
-      expression: `(() => {
-        const input = document.querySelector('input');
-        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-        setter.call(input, ${JSON.stringify(otp)});
-        input.dispatchEvent(new Event('input', { bubbles: true }));
-        input.dispatchEvent(new Event('change', { bubbles: true }));
-        const button = document.querySelector('button[type=submit]');
-        if (!button || button.disabled) throw new Error('OTP submit button unavailable');
-        button.click();
-      })()`,
-    });
+    // The person signs in by hand in the window: email, Thuisbezorgd's bot
+    // check, then the emailed code (or one of the Google, Facebook and Apple
+    // buttons). Nothing on the page is filled in or clicked from here, so a
+    // redesign of the page cannot break this; the fields are inside web
+    // components since late 2026, which the old selectors did not reach.
+    // All this waits for is the OAuth callback, intercepted above.
+    void email;
+    void requestOtp;
+    console.log('Sign in to Thuisbezorgd in the Chrome window that just opened.');
+    console.log('This waits up to 10 minutes and closes the window when you are signed in.');
     const code = await codePromise;
     await cdp.send('Browser.close');
     socket.close();
@@ -160,24 +133,6 @@ export async function captureAuthorizationCode(
   } finally {
     stopChrome(chrome);
   }
-}
-
-async function waitForExpression(
-  cdp: CdpClient,
-  expression: string,
-  timeoutMs = 30_000,
-): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const result = await cdp.send('Runtime.evaluate', {
-      expression,
-      returnByValue: true,
-    });
-    const remote = result.result as { value?: unknown } | undefined;
-    if (remote?.value === true) return;
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  throw new Error(`Timed out waiting for browser state: ${expression}`);
 }
 
 async function waitForPageTarget(chrome: ChildProcess): Promise<{ id: string; webSocketDebuggerUrl: string }> {

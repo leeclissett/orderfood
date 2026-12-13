@@ -21,10 +21,9 @@ const rl = createInterface({ input: process.stdin, output: process.stdout });
 
 console.log(`\nOrderFood Setup — ${platform}\n`);
 if (platform === 'thuisbezorgd') {
-  const emailIdx = args.indexOf('--email');
-  const email = emailIdx >= 0
-    ? args[emailIdx + 1]
-    : await new Promise<string>((resolve) => rl.question('Thuisbezorgd email: ', resolve));
+  // The sign-in is done by hand in the browser window; --email is accepted
+  // for old command lines and ignored.
+  const email = '';
   const authorization = createBrowserAuthorization();
   const code = await captureAuthorizationCode(
     authorization.authorization_url,
