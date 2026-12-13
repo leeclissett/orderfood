@@ -53,6 +53,8 @@ import type {
 const BASE = 'https://www.thuisbezorgd.nl/en';
 const REST_BASE = 'https://rest.api.eu-central-1.production.jet-external.com';
 const BASKET_STUB_MESSAGE = 'basket endpoints not yet captured';
+// The menu CDN the website itself reads: public JSON files, no sign-in.
+const MENU_CDN = 'https://globalmenucdn.eu-central-1.production.jet-external.com';
 
 export class ThuisbezorgdClient implements PlatformClient {
   private credentials: ThuisbezorgdCredentials | null = null;
@@ -132,8 +134,7 @@ export class ThuisbezorgdClient implements PlatformClient {
   }
 
   async getRestaurant(restaurantId: string): Promise<RestaurantWithMenu> {
-    const html = await fetchHtml(`${BASE}/menu/${restaurantId}`);
-    const restaurant = parseMenuState(html);
+    const restaurant = await fetchMenu(restaurantId);
     const menu = mapRestaurantMenu(restaurant);
     const discovery = this.discoveredRestaurants.get(restaurantId);
     return {
@@ -159,8 +160,7 @@ export class ThuisbezorgdClient implements PlatformClient {
     quantity: number,
     options?: CartItemOption[],
   ): Promise<Cart> {
-    const html = await fetchHtml(`${BASE}/menu/${restaurantId}`);
-    const restaurant = parseMenuState(html);
+    const restaurant = await fetchMenu(restaurantId);
     const product = buildBasketProduct(restaurant, itemId, quantity, options ?? []);
     const location = resolveOrderLocation(
       restaurant,
@@ -494,6 +494,68 @@ export function parseMenuState(html: string): TBRestaurantCdnData {
       menuStateStart,
     ) as TBRestaurantCdnData['modifierSets'],
   };
+}
+
+/**
+ * A restaurant's menu, read from Thuisbezorgd's menu CDN. The restaurant's
+ * web page embeds the same data, but that page sits behind a bot check that
+ * refuses plain HTTP clients (403), so the page is no longer fetched.
+ *
+ * Three files per restaurant: a manifest (restaurant details, categories and
+ * the names of the other two files), the items, and the item details
+ * (modifier groups and sets). Their keys are PascalCase; the page's copy,
+ * which the types describe, is the same data in camelCase.
+ */
+export async function fetchMenu(restaurantId: string): Promise<TBRestaurantCdnData> {
+  const seoName = encodeURIComponent(restaurantId);
+  const manifest = camelizeKeys(
+    await fetchCdnJson(`${MENU_CDN}/${seoName}_nl_manifest_en.json`),
+  ) as Record<string, unknown>;
+  const itemsUrl = typeof manifest.itemsUrl === 'string' ? manifest.itemsUrl : null;
+  const detailsUrl = typeof manifest.itemDetailsUrl === 'string' ? manifest.itemDetailsUrl : null;
+  if (!itemsUrl || !manifest.restaurantInfo) {
+    throw new NotFoundError('Unable to read the Thuisbezorgd menu manifest', 'MENU_PARSE_FAILED');
+  }
+  const [itemsFile, detailsFile] = await Promise.all([
+    fetchCdnJson(`${MENU_CDN}/${encodeURIComponent(itemsUrl)}`).then(camelizeKeys),
+    detailsUrl
+      ? fetchCdnJson(`${MENU_CDN}/${encodeURIComponent(detailsUrl)}`).then(camelizeKeys)
+      : Promise.resolve({}),
+  ]) as [
+    { items?: Array<{ id: string }> },
+    { modifierGroups?: unknown[]; modifierSets?: unknown[] },
+  ];
+  return {
+    ...manifest,
+    items: Object.fromEntries((itemsFile.items ?? []).map((item) => [item.id, item])),
+    modifierGroups: detailsFile.modifierGroups ?? [],
+    modifierSets: detailsFile.modifierSets ?? [],
+  } as unknown as TBRestaurantCdnData;
+}
+
+async function fetchCdnJson(url: string): Promise<unknown> {
+  const res = await fetch(url, { headers: { accept: 'application/json' } });
+  if (res.status === 404 || res.status === 403) {
+    throw new NotFoundError(`Thuisbezorgd menu not found: ${url}`, 'NOT_FOUND');
+  }
+  if (!res.ok) {
+    throw new PlatformError(`Thuisbezorgd menu request failed: ${res.status}`, 'HTTP_ERROR', res.status);
+  }
+  return res.json();
+}
+
+/** Lower-cases the first letter of every object key, at every depth. */
+export function camelizeKeys(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(camelizeKeys);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>).map(([key, entry]) => [
+        key.charAt(0).toLowerCase() + key.slice(1),
+        camelizeKeys(entry),
+      ]),
+    );
+  }
+  return value;
 }
 
 async function fetchHtml(url: string): Promise<string> {
