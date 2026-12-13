@@ -361,7 +361,8 @@ export class ThuisbezorgdClient implements PlatformClient {
     }
 
     type RawCheckout = {
-      restaurant?: { name?: string };
+      restaurant?: { id?: string; name?: string };
+      serviceType?: string;
       purchase?: {
         total?: { price?: { amount?: number } };
         groups?: Array<{ products?: Array<{ name?: string; quantity?: number; price?: { amount?: number } }> }>;
@@ -374,7 +375,15 @@ export class ThuisbezorgdClient implements PlatformClient {
     const checkout = await this.restGet<RawCheckout>(checkoutPath, 'application/json;v=2');
     let paymentOptions: unknown = null;
     try {
-      paymentOptions = await this.restGet<unknown>(`/payment/nl/options/${basketId}`);
+      // The path the website's own code uses (read from its checkout script on
+      // 13 Dec 2026): options are listed per restaurant ("partner") for a checkout.
+      const query = new URLSearchParams({
+        serviceType: checkout.serviceType ?? 'delivery',
+        checkoutId: basketId,
+      });
+      paymentOptions = await this.restGet<unknown>(
+        `/payment/nl/partners/${encodeURIComponent(checkout.restaurant?.id ?? '')}/options?${query}`,
+      );
     } catch (error) {
       problems.push(`Could not read the payment options: ${describe(error)}`);
     }
