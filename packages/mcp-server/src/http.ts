@@ -103,6 +103,17 @@ const httpServer = createServer(async (request, response) => {
       };
       await createOrderFoodServer().connect(transport);
     }
+    if (!transport && sessionId) {
+      // A session this process does not know, typically one from before a
+      // restart. The MCP specification asks for 404 here: that is what tells a
+      // client to start a new session instead of failing every later call.
+      writeJson(response, 404, {
+        jsonrpc: '2.0',
+        error: { code: -32001, message: 'Session not found' },
+        id: null,
+      });
+      return;
+    }
     if (!transport) {
       writeJson(response, 400, {
         jsonrpc: '2.0',
