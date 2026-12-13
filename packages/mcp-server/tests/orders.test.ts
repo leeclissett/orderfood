@@ -10,7 +10,7 @@ describe('order tool registration', () => {
 
     registerOrderTools(server as never);
 
-    expect(names).toEqual(['place_order', 'track_order', 'get_order_history']);
+    expect(names).toEqual(['prepare_order', 'place_order', 'track_order', 'get_order_history']);
     expect(names).not.toContain('cancel_order');
   });
 });

@@ -209,6 +209,7 @@ export interface PlatformClient {
   updateAddress?(addressId: string, address: AddressInput): Promise<Address>;
   deleteAddress?(addressId: string): Promise<void>;
   getPaymentMethods(): Promise<PaymentMethod[]>;
+  prepareOrder?(addressId: string, debug?: boolean): Promise<Record<string, unknown>>;
   placeOrder(addressId: string, paymentMethodId: string): Promise<Order>;
   trackOrder(orderId: string): Promise<OrderTracking>;
   getOrderHistory(limit?: number): Promise<Order[]>;

@@ -274,6 +274,149 @@ export class ThuisbezorgdClient implements PlatformClient {
     return mapWalletPaymentMethods(response);
   }
 
+  /**
+   * Gets the current basket ready to be ordered and reports what paying for
+   * it would involve. Pays nothing and orders nothing.
+   *
+   * The calls are the ones the website's checkout makes, taken from the Just
+   * Eat UK client (github.com/foekey/just-eat-mcp), which runs on the same
+   * platform under tenant "uk": fill in the customer and an as-soon-as-possible
+   * time, point the checkout at the delivery address, then read the checkout
+   * and the payment options for it.
+   */
+  async prepareOrder(addressId: string, debug = false): Promise<Record<string, unknown>> {
+    if (!this.basketId) {
+      throw new ValidationError('The basket is empty. Use add_to_cart first.', 'BASKET_EMPTY');
+    }
+    const basketId = this.basketId;
+    const checkoutPath = `/checkout/nl/${basketId}`;
+    const problems: string[] = [];
+    const describe = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+    const saved = await this.restGet<TBSavedAddressesResponse>(
+      '/applications/international/consumer/me/address',
+    );
+    const address = (saved.Addresses ?? []).find((entry) => String(entry.AddressId) === addressId);
+    if (!address) {
+      throw new NotFoundError(
+        `No saved address with id ${addressId}. Use get_saved_addresses.`,
+        'ADDRESS_NOT_FOUND',
+      );
+    }
+
+    let profile: Record<string, unknown> | null = null;
+    try {
+      profile = await this.restGet<Record<string, unknown>>(
+        '/applications/international/consumer/me',
+      );
+      const fullName = String(profile.Name ?? '').trim();
+      const [first, ...rest] = fullName.split(/\s+/);
+      await this.restRequest(checkoutPath, {
+        method: 'PATCH',
+        body: JSON.stringify([
+          {
+            op: 'add',
+            path: '/customer',
+            value: {
+              firstName: String(profile.FirstName ?? first ?? ''),
+              lastName: String(profile.LastName ?? rest.join(' ')),
+              phoneNumber: profile.PhoneNumber,
+            },
+          },
+          { op: 'add', path: '/fulfilment/time', value: { asap: true, scheduled: null } },
+        ]),
+      });
+    } catch (error) {
+      problems.push(`Could not set the name, phone number and delivery time: ${describe(error)}`);
+    }
+
+    try {
+      await this.restRequest(checkoutPath, {
+        method: 'PATCH',
+        body: JSON.stringify([
+          {
+            op: 'add',
+            path: '/fulfilment/location',
+            value: {
+              geolocation: {
+                latitude: address.Geolocation?.Latitude,
+                longitude: address.Geolocation?.Longitude,
+              },
+              address: {
+                locality: address.City,
+                lines: [address.Line1, address.Line2].filter(Boolean),
+                postalCode: address.ZipCode,
+                additionalInformation: {
+                  floor: address.AdditionalInformation?.Floor ?? '',
+                  flatNumber: address.AdditionalInformation?.FlatNumber ?? '',
+                  accessCode: address.AdditionalInformation?.AccessCode ?? '',
+                },
+              },
+            },
+          },
+        ]),
+      });
+    } catch (error) {
+      problems.push(`Could not set the delivery address: ${describe(error)}`);
+    }
+
+    type RawCheckout = {
+      restaurant?: { name?: string };
+      purchase?: {
+        total?: { price?: { amount?: number } };
+        groups?: Array<{ products?: Array<{ name?: string; quantity?: number; price?: { amount?: number } }> }>;
+      };
+      fulfilment?: {
+        location?: { address?: { lines?: string[]; locality?: string; postalCode?: string } };
+      };
+      issues?: Array<{ code?: string }>;
+    };
+    const checkout = await this.restGet<RawCheckout>(checkoutPath, 'application/json;v=2');
+    let paymentOptions: unknown = null;
+    try {
+      paymentOptions = await this.restGet<unknown>(`/payment/nl/options/${basketId}`);
+    } catch (error) {
+      problems.push(`Could not read the payment options: ${describe(error)}`);
+    }
+
+    const total = checkout.purchase?.total?.price?.amount ?? null;
+    const delivery = checkout.fulfilment?.location?.address;
+    for (const issue of checkout.issues ?? []) {
+      problems.push(`Thuisbezorgd reports a checkout issue: ${issue.code ?? JSON.stringify(issue)}`);
+    }
+    if (total === null) problems.push('Could not read the order total.');
+    const wantedPostcode = (address.ZipCode ?? '').replace(/\s+/g, '').toUpperCase();
+    const actualPostcode = (delivery?.postalCode ?? '').replace(/\s+/g, '').toUpperCase();
+    if (!actualPostcode) problems.push('The checkout has no delivery address.');
+    else if (actualPostcode !== wantedPostcode) {
+      problems.push(
+        `The checkout would deliver to ${delivery?.postalCode}, not to the address asked for (${address.ZipCode}).`,
+      );
+    }
+
+    return {
+      ready: problems.length === 0,
+      paid: false,
+      summary: {
+        restaurant: checkout.restaurant?.name,
+        items: (checkout.purchase?.groups ?? []).flatMap((group) =>
+          (group.products ?? []).map((product) => ({
+            name: product.name,
+            quantity: product.quantity,
+            unit_price: product.price?.amount,
+          })),
+        ),
+        total,
+        deliver_to: delivery
+          ? [...(delivery.lines ?? []), delivery.postalCode, delivery.locality].filter(Boolean).join(', ')
+          : null,
+      },
+      problems,
+      note: 'Nothing was ordered or paid. Placing the order is not built yet.',
+      ...(debug ? { debug: { profile_fields: profile ? Object.keys(profile) : null, checkout, payment_options: paymentOptions } } : {}),
+    };
+  }
+
   async placeOrder(addressId: string, paymentMethodId: string): Promise<Order> {
     void addressId;
     void paymentMethodId;
@@ -413,8 +556,9 @@ export class ThuisbezorgdClient implements PlatformClient {
   private async restRequest<T = void>(
     path: string,
     init: {
-      method: 'GET' | 'POST' | 'PUT' | 'DELETE';
+      method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
       body?: string;
+      headers?: Record<string, string>;
     },
     contentType = 'application/json',
   ): Promise<T> {
@@ -427,6 +571,7 @@ export class ThuisbezorgdClient implements PlatformClient {
         'accept-tenant': 'nl',
         'x-jet-application': 'OneWeb',
         'content-type': contentType,
+        ...init.headers,
       },
       body: init.body,
     });

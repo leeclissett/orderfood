@@ -10,6 +10,24 @@ function errorResponse(e: unknown) {
 
 export function registerOrderTools(server: McpServer): void {
   server.tool(
+    'prepare_order',
+    'Get the current cart ready to order: sets the delivery address, name, phone number and an as-soon-as-possible delivery time on the checkout, then returns the items, the total in cents, where it would be delivered and any problems. It pays nothing and orders nothing.',
+    {
+      platform: platformSchema,
+      address_id: z.string().describe('Address ID from get_saved_addresses'),
+      debug: z.boolean().optional().describe('Also return the raw checkout and payment options. For development.'),
+    },
+    async ({ platform, address_id, debug }) => {
+      try {
+        const client = getClient(platform);
+        if (!client.prepareOrder) throw new Error(`${platform} does not support prepare_order`);
+        const result = await client.prepareOrder(address_id, debug ?? false);
+        return { content: [{ type: 'text', text: JSON.stringify(result) }] };
+      } catch (e: unknown) { return errorResponse(e); }
+    },
+  );
+
+  server.tool(
     'place_order',
     'Place the current cart as a delivery order to the specified address using the specified payment method. Returns the created order.',
     {
